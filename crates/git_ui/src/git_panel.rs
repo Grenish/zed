@@ -1968,6 +1968,41 @@ impl GitPanel {
     }
 
     /// Generates a commit message using an LLM.
+    fn load_commit_message_prompt(&self, cx: &mut Context<Self>) -> Task<String> {
+        let settings = ProjectSettings::get_global(cx);
+        let prompt = settings.git.commit_message_prompt.clone();
+        let load_prompt_from = settings.git.load_commit_message_prompt_from.clone();
+        let fs = self.fs.clone();
+        let repo_path = self
+            .active_repository
+            .as_ref()
+            .map(|repo| repo.read(cx).work_directory_abs_path.clone());
+
+        cx.spawn(move |_, _| async move {
+            if let Some(prompt) = prompt {
+                prompt
+            } else if let Some(path) = load_prompt_from {
+                let path = if let Some(repo_path) = repo_path {
+                    repo_path.join(path)
+                } else {
+                    Path::new(&path).to_path_buf()
+                };
+
+                match fs.load(&path).await {
+                    Ok(content) => content,
+                    Err(e) => {
+                        log::error!("Failed to load commit message prompt from file: {}", e);
+                        // Fallback to default prompt if file loading fails
+                        include_str!("commit_message_prompt.txt").to_string()
+                    }
+                }
+            } else {
+                include_str!("commit_message_prompt.txt").to_string()
+            }
+        })
+    }
+
+    /// Generates a commit message using an LLM.
     pub fn generate_commit_message(&mut self, cx: &mut Context<Self>) {
         if !self.can_commit() || !AgentSettings::get_global(cx).enabled(cx) {
             return;
@@ -1994,12 +2029,15 @@ impl GitPanel {
         });
 
         let temperature = AgentSettings::temperature_for_model(&model, cx);
+        let prompt_task = self.load_commit_message_prompt(cx);
 
         self.generate_commit_message_task = Some(cx.spawn(async move |this, cx| {
              async move {
                 let _defer = cx.on_drop(&this, |this, _cx| {
                     this.generate_commit_message_task.take();
                 });
+
+                let prompt_content = prompt_task.await;
 
                 if let Some(task) = cx.update(|cx| {
                     if !provider.is_authenticated(cx) {
@@ -2033,50 +2071,6 @@ impl GitPanel {
                 })?;
 
                 let text_empty = subject.trim().is_empty();
-
-                let content = if text_empty {
-                    format!("{PROMPT}\nHere are the changes in this commit:\n{diff_text}")
-                } else {
-                    format!("{PROMPT}\nHere is the user's subject line:\n{subject}\nHere are the changes in this commit:\n{diff_text}\n")
-                };
-
-                let (prompt, load_prompt_from) = this.update(cx, |this, cx| {
-                    let settings = ProjectSettings::get_global(cx);
-                    (
-                        settings.git.commit_message_prompt.clone(),
-                        settings.git.load_commit_message_prompt_from.clone(),
-                    )
-                })?;
-
-                let prompt_content = if let Some(prompt) = prompt {
-                    prompt
-                } else if let Some(path) = load_prompt_from {
-                    let (fs, repo_path) = this.update(cx, |this, cx| {
-                        let fs = this.fs.clone();
-                        let repo_path = this
-                            .active_repository
-                            .as_ref()
-                            .map(|repo| repo.read(cx).work_directory_abs_path.clone());
-                        (fs, repo_path)
-                    })?;
-
-                    let path = if let Some(repo_path) = repo_path {
-                        repo_path.join(path)
-                    } else {
-                        Path::new(&path).to_path_buf()
-                    };
-
-                    match fs.load(&path).await {
-                        Ok(content) => content,
-                        Err(e) => {
-                            log::error!("Failed to load commit message prompt from file: {}", e);
-                            // Fallback to default prompt if file loading fails
-                            include_str!("commit_message_prompt.txt").to_string()
-                        }
-                    }
-                } else {
-                    include_str!("commit_message_prompt.txt").to_string()
-                };
 
                 let content = if text_empty {
                     format!("{prompt_content}\nHere are the changes in this commit:\n{diff_text}")
@@ -5982,5 +5976,83 @@ mod tests {
             [...skipped 2 hunks...]
         "};
         assert_eq!(result, expected);
+    }
+
+    #[gpui::test]
+    async fn test_load_commit_message_prompt(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({
+                "project": {
+                    ".git": {},
+                    "src": {
+                        "main.rs": "fn main() {}"
+                    },
+                    "my_prompt.txt": "My custom prompt"
+                }
+            }),
+        )
+        .await;
+
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let workspace =
+            cx.add_window(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+        let panel = workspace.update(cx, GitPanel::new).unwrap();
+
+        // 1. Default behavior
+        let prompt = panel.update(cx, |panel, cx| panel.load_commit_message_prompt(cx));
+        let prompt_content = prompt.await;
+        assert!(prompt_content.contains("You are an expert at writing Git commits"));
+
+        // 2. Explicit string setting
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.git.get_or_insert_default().commit_message_prompt =
+                        Some("Explicit prompt".to_string());
+                })
+            });
+        });
+
+        let prompt = panel.update(cx, |panel, cx| panel.load_commit_message_prompt(cx));
+        let prompt_content = prompt.await;
+        assert_eq!(prompt_content, "Explicit prompt");
+
+        // 3. File setting
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.git.get_or_insert_default().commit_message_prompt = None;
+                    settings
+                        .git
+                        .get_or_insert_default()
+                        .load_commit_message_prompt_from = Some("my_prompt.txt".to_string());
+                })
+            });
+        });
+
+        let prompt = panel.update(cx, |panel, cx| panel.load_commit_message_prompt(cx));
+        let prompt_content = prompt.await;
+        assert_eq!(prompt_content, "My custom prompt");
+
+        // 4. Fallback when file missing
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git
+                        .get_or_insert_default()
+                        .load_commit_message_prompt_from = Some("non_existent.txt".to_string());
+                })
+            });
+        });
+
+        let prompt = panel.update(cx, |panel, cx| panel.load_commit_message_prompt(cx));
+        let prompt_content = prompt.await;
+        assert!(prompt_content.contains("You are an expert at writing Git commits"));
     }
 }
