@@ -323,7 +323,7 @@ impl GoToDiagnosticSeverityFilter {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct GitSettings {
     /// Whether or not to show the git gutter.
     ///
@@ -352,6 +352,14 @@ pub struct GitSettings {
     ///
     /// Default: file_name_first
     pub path_style: GitPathStyle,
+    /// The prompt to use when generating commit messages.
+    ///
+    /// Default: null
+    pub commit_message_prompt: Option<String>,
+    /// The path to a file containing the prompt to use when generating commit messages.
+    ///
+    /// Default: null
+    pub load_commit_message_prompt_from: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -522,6 +530,8 @@ impl Settings for ProjectSettings {
             },
             hunk_style: git.hunk_style.unwrap(),
             path_style: git.path_style.unwrap().into(),
+            commit_message_prompt: git.commit_message_prompt.clone(),
+            load_commit_message_prompt_from: git.load_commit_message_prompt_from.clone(),
         };
         Self {
             context_servers: project

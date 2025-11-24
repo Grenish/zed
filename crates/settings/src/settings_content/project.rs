@@ -280,7 +280,7 @@ impl std::fmt::Debug for ContextServerCommand {
 }
 
 #[with_fallible_options]
-#[derive(Copy, Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct GitSettings {
     /// Whether or not to show the git gutter.
     ///
@@ -309,6 +309,14 @@ pub struct GitSettings {
     ///
     /// Default: file_name_first
     pub path_style: Option<GitPathStyle>,
+    /// The prompt to use when generating commit messages.
+    ///
+    /// Default: null
+    pub commit_message_prompt: Option<String>,
+    /// The path to a file containing the prompt to use when generating commit messages.
+    ///
+    /// Default: null
+    pub load_commit_message_prompt_from: Option<String>,
 }
 
 #[derive(

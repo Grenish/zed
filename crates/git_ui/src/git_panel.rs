@@ -2040,7 +2040,49 @@ impl GitPanel {
                     format!("{PROMPT}\nHere is the user's subject line:\n{subject}\nHere are the changes in this commit:\n{diff_text}\n")
                 };
 
-                const PROMPT: &str = include_str!("commit_message_prompt.txt");
+                let (prompt, load_prompt_from) = this.update(cx, |this, cx| {
+                    let settings = ProjectSettings::get_global(cx);
+                    (
+                        settings.git.commit_message_prompt.clone(),
+                        settings.git.load_commit_message_prompt_from.clone(),
+                    )
+                })?;
+
+                let prompt_content = if let Some(prompt) = prompt {
+                    prompt
+                } else if let Some(path) = load_prompt_from {
+                    let (fs, repo_path) = this.update(cx, |this, cx| {
+                        let fs = this.fs.clone();
+                        let repo_path = this
+                            .active_repository
+                            .as_ref()
+                            .map(|repo| repo.read(cx).work_directory_abs_path.clone());
+                        (fs, repo_path)
+                    })?;
+
+                    let path = if let Some(repo_path) = repo_path {
+                        repo_path.join(path)
+                    } else {
+                        Path::new(&path).to_path_buf()
+                    };
+
+                    match fs.load(&path).await {
+                        Ok(content) => content,
+                        Err(e) => {
+                            log::error!("Failed to load commit message prompt from file: {}", e);
+                            // Fallback to default prompt if file loading fails
+                            include_str!("commit_message_prompt.txt").to_string()
+                        }
+                    }
+                } else {
+                    include_str!("commit_message_prompt.txt").to_string()
+                };
+
+                let content = if text_empty {
+                    format!("{prompt_content}\nHere are the changes in this commit:\n{diff_text}")
+                } else {
+                    format!("{prompt_content}\nHere is the user's subject line:\n{subject}\nHere are the changes in this commit:\n{diff_text}\n")
+                };
 
                 let request = LanguageModelRequest {
                     thread_id: None,
